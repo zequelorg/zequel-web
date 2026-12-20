@@ -1,7 +1,5 @@
-import { randomInt } from 'crypto'
-
 export function generateOtp(): string {
-  return randomInt(0, 1_000_000).toString().padStart(6, '0')
+  return Array.from({ length: 6 }, () => Math.floor(Math.random() * 10)).join('')
 }
 
 export function otpEmailHtml({

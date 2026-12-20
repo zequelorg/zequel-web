@@ -7,7 +7,7 @@ import { Button } from '@zequel/ui/components/button'
 interface OtpVerifyProps {
   email: string
   purpose: 'signup' | 'reset_password' | 'change_password' | 'delete_account'
-  onVerified: (verificationToken: string) => void
+  onVerified: () => void
   onBack?: () => void
 }
 
@@ -42,7 +42,7 @@ export function OtpVerify({ email, purpose, onVerified, onBack }: OtpVerifyProps
         return
       }
 
-      onVerified(typeof data.token === 'string' ? data.token : '')
+      onVerified()
     } catch {
       setError('Verification failed')
       setIsVerifying(false)

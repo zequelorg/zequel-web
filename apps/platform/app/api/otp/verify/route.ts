@@ -1,76 +1,56 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { timingSafeEqual } from 'crypto'
 import { createServiceClient } from '@zequel/shared/supabase/service'
-import { OTP_PURPOSES, issueOtpToken, normalizeEmail, type OtpPurpose } from '@/lib/security/otp-token'
-
-const MAX_ATTEMPTS = 5
-const INVALID = { error: 'Invalid or expired verification code' }
-
-function codesMatch(expected: string, provided: string): boolean {
-  const a = Buffer.from(expected)
-  const b = Buffer.from(provided)
-  return a.length === b.length && timingSafeEqual(a, b)
-}
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json().catch(() => ({}))
-    const email = normalizeEmail(body?.email)
-    const purpose = body?.purpose as OtpPurpose
-    const code = typeof body?.code === 'string' ? body.code.trim() : ''
+    const { email, code, purpose } = await request.json()
 
-    if (!email || !OTP_PURPOSES.includes(purpose) || !/^\d{6}$/.test(code)) {
-      return NextResponse.json({ error: 'Email, 6-digit code, and purpose required' }, { status: 400 })
+    if (!email || !code || !purpose) {
+      return NextResponse.json({ error: 'Email, code, and purpose required' }, { status: 400 })
     }
 
     const supabase = createServiceClient()
 
-    // Look up the single active code for this email/purpose, then compare in constant
-    // time. Querying by the code itself would let attackers enumerate codes without
-    // ever tripping the attempt counter.
-    const { data: otp } = await supabase
+    // Find a valid, unused, unexpired code
+    const { data, error } = await supabase
       .from('otp_codes')
-      .select('id, code, expires_at, attempts')
-      .eq('email', email)
+      .select('id, expires_at')
+      .eq('email', email.toLowerCase())
+      .eq('code', code)
       .eq('purpose', purpose)
       .eq('used', false)
       .order('created_at', { ascending: false })
       .limit(1)
-      .maybeSingle()
+      .single()
 
-    if (!otp || new Date(otp.expires_at) < new Date()) {
-      return NextResponse.json(INVALID, { status: 400 })
+    if (error || !data) {
+      console.warn('[Zequel] OTP verification failed:', { email, purpose, error: error?.message })
+      return NextResponse.json({ error: 'Invalid or expired verification code' }, { status: 400 })
     }
 
-    const attempts = (otp.attempts ?? 0) as number
-    if (attempts >= MAX_ATTEMPTS) {
-      await supabase.from('otp_codes').update({ used: true }).eq('id', otp.id)
-      return NextResponse.json({ error: 'Too many attempts. Request a new code.' }, { status: 429 })
+    // Check expiry
+    if (new Date(data.expires_at) < new Date()) {
+      return NextResponse.json({ error: 'Code has expired' }, { status: 400 })
     }
 
-    if (!codesMatch(otp.code, code)) {
-      const next = attempts + 1
-      await supabase
-        .from('otp_codes')
-        .update({ attempts: next, ...(next >= MAX_ATTEMPTS ? { used: true } : {}) })
-        .eq('id', otp.id)
-      return NextResponse.json(INVALID, { status: 400 })
-    }
-
+    // Mark as used
     const { error: updateError } = await supabase
       .from('otp_codes')
       .update({ used: true })
-      .eq('id', otp.id)
-      .eq('used', false)
+      .eq('id', data.id)
 
     if (updateError) {
-      console.error('[Zequel] Failed to consume OTP:', updateError.message)
-      return NextResponse.json({ error: 'Failed to verify code' }, { status: 500 })
+      console.error('[Zequel] Failed to mark OTP as used:', updateError)
+      // Still return success since verification was valid
+      return NextResponse.json({ success: true })
     }
 
-    return NextResponse.json({ success: true, token: issueOtpToken(email, purpose, otp.id) })
+    return NextResponse.json({ success: true })
   } catch (error) {
     console.error('[Zequel] OTP verify error:', error)
-    return NextResponse.json({ error: 'Failed to verify code' }, { status: 500 })
+    return NextResponse.json({ 
+      error: 'Failed to verify code',
+      details: error instanceof Error ? error.message : 'Unknown error'
+    }, { status: 500 })
   }
 }
